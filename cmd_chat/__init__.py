@@ -6,8 +6,8 @@ from cmd_chat.client.client import Client
 def run_http_server(ip: str, port: int, password: str | None) -> None:
     run_server(ip, int(port), False, password)
 
-async def run_client(username: str, server: str, port: int, password: str | None) -> None:
-    Client(server=server, port=port, username=username, password=password).run()
+async def run_client(username: str, server: str, port: int, password: str | None, use_proxy: bool = False) -> None:
+    Client(server=server, port=port, username=username, password=password, use_proxy=use_proxy).run()
 
 async def run() -> None:
     parser = argparse.ArgumentParser(description='Command-line chat application')
@@ -23,13 +23,14 @@ async def run() -> None:
     connect_p.add_argument('port')
     connect_p.add_argument('username')
     connect_p.add_argument('password', help='Password to auth on server')
+    connect_p.add_argument('--proxy', action='store_true', help='Use SOCKS5 proxy (Tor)')
 
     args = parser.parse_args()
 
     if args.command == 'serve':
         run_http_server(args.ip_address, args.port, args.password)
     elif args.command == 'connect':
-        await run_client(args.username, args.ip_address, int(args.port), args.password)
+        await run_client(args.username, args.ip_address, int(args.port), args.password, getattr(args, 'proxy', False))
 
 def main():
     asyncio.run(run())

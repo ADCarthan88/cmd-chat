@@ -1,5 +1,7 @@
 import asyncio
 import rsa
+import time
+from collections import defaultdict
 from cryptography.fernet import Fernet
 from functools import partial
 from sanic.worker.loader import AppLoader
@@ -19,6 +21,7 @@ app.config.OAS = False
 MESSAGES_MEMORY_DB: list[Message] = []
 USERS: dict[str, str] = {}
 PUBLIC_KEY = Fernet.generate_key()
+RATE_LIMITS = defaultdict(list)
 
 
 def _check_password(request: Request, expected: str | None) -> bool:
@@ -31,11 +34,24 @@ def _check_password(request: Request, expected: str | None) -> bool:
 def _get_str_arg(request: Request, name: str) -> str | None:
     return request.form.get(name) or request.args.get(name)
 
+def _check_rate_limit(ip: str, limit: int = 10) -> bool:
+    """Check if IP is within rate limit"""
+    now = time.time()
+    RATE_LIMITS[ip] = [t for t in RATE_LIMITS[ip] if now - t < 60]
+    if len(RATE_LIMITS[ip]) >= limit:
+        return False
+    RATE_LIMITS[ip].append(now)
+    return True
+
 def attach_endpoints(app: Sanic):
     @app.websocket("/talk")
     async def talk_ws_view(request: Request, ws: Websocket) -> HTTPResponse:
         if not _check_password(request, app.ctx.ADMIN_PASSWORD):
             await ws.close(code=4001, reason="unauthorized")
+            return
+        
+        if not _check_rate_limit(request.ip):
+            await ws.close(code=4002, reason="rate_limited")
             return
         while True:
             serialized_message: dict = await _get_bytes_and_serialize(ws)
@@ -50,6 +66,10 @@ def attach_endpoints(app: Sanic):
         if not _check_password(request, app.ctx.ADMIN_PASSWORD):
             await ws.close(code=4001, reason="unauthorized")
             return
+        
+        if not _check_rate_limit(request.ip):
+            await ws.close(code=4002, reason="rate_limited")
+            return
         while True:
             payload = await _generate_update_payload(MESSAGES_MEMORY_DB, USERS)
             await ws.send(payload.encode())
@@ -59,6 +79,9 @@ def attach_endpoints(app: Sanic):
     async def get_key_view(request: Request) -> HTTPResponse:
         if not _check_password(request, app.ctx.ADMIN_PASSWORD):
             return response.text("unauthorized", status=401)
+        
+        if not _check_rate_limit(request.ip, limit=5):
+            return response.text("rate limited", status=429)
 
         pubkey_bytes: bytes | None = None
 

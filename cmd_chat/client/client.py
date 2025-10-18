@@ -1,6 +1,10 @@
 import ast
 import time
 import threading
+import html
+import re
+import socks
+import socket
 from typing import Optional
 
 from websocket import create_connection, WebSocketConnectionClosedException
@@ -19,7 +23,8 @@ class Client(RSAService, RichClientRenderer):
         server: str,
         port: int,
         username: str,
-        password: Optional[str] = None
+        password: Optional[str] = None,
+        use_proxy: bool = False
     ):
         super().__init__()
         self.server = server
@@ -33,20 +38,42 @@ class Client(RSAService, RichClientRenderer):
             "username": self.username
         })
         self.__stop_threads = False
+        if use_proxy:
+            self._setup_proxy()
 
     def _ws_full(self, path: str) -> str:
         if self.password:
             return f"{self.ws_url}{path}?password={self.password}"
         return f"{self.ws_url}{path}"
 
+    def _setup_proxy(self, proxy_host='127.0.0.1', proxy_port=9050):
+        """Setup SOCKS5 proxy (Tor)"""
+        try:
+            socks.set_default_proxy(socks.SOCKS5, proxy_host, proxy_port)
+            socket.socket = socks.socksocket
+            print("Proxy enabled")
+        except Exception as e:
+            print(f"Proxy setup failed: {e}")
+
+    def _sanitize_input(self, user_input: str) -> str:
+        """Sanitize user input"""
+        # Remove control characters
+        cleaned = re.sub(r'[\x00-\x1f\x7f-\x9f]', '', user_input)
+        # HTML escape
+        cleaned = html.escape(cleaned.strip())
+        # Limit length
+        return cleaned[:500]
+
     def _connect_ws(self, path: str, retries: int = 5, backoff: float = 0.5):
         last_exc = None
         for attempt in range(retries):
             try:
-                return create_connection(self._ws_full(path))
+                ws = create_connection(self._ws_full(path), timeout=10)
+                return ws
             except Exception as exc:
                 last_exc = exc
-                time.sleep(backoff * (2 ** attempt))
+                if attempt < retries - 1:
+                    time.sleep(backoff * (2 ** attempt))
         print(f"Can't connect to {path}: {last_exc}")
         raise last_exc
 
@@ -55,7 +82,7 @@ class Client(RSAService, RichClientRenderer):
         try:
             while not self.__stop_threads:
                 try:
-                    user_input = input("You're message: ")
+                    user_input = self._sanitize_input(input("Your message: "))
                     if user_input == "q":
                         self.__stop_threads = True
                         try:
@@ -151,12 +178,15 @@ class Client(RSAService, RichClientRenderer):
         self._remove_keys()
 
     def run(self):
-        self._validate_keys()
-        threads = [
-            threading.Thread(target=self.send_info, daemon=True),
-            threading.Thread(target=self.update_info, daemon=True)
-        ]
-        for th in threads:
-            th.start()
-        for th in threads:
-            th.join()
+        try:
+            self._validate_keys()
+            threads = [
+                threading.Thread(target=self.send_info, daemon=True),
+                threading.Thread(target=self.update_info, daemon=True)
+            ]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+        finally:
+            self._secure_cleanup()

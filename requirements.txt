@@ -7,3 +7,10 @@ pydantic
 websocket-client
 flask 
 rich
+PySocks
+aiofiles
+numpy
+scipy
+pycryptodome
+tornado
+uvloop
